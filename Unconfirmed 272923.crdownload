@@ -1,0 +1,198 @@
+"""Periodic spectral variational quantum residual solver (PS-VQRS).
+
+Trial functions are trigonometric polynomials produced by a data re-uploading
+circuit, so they are exactly periodic, their delayed values are phase shifts,
+and derivatives follow from trigonometric interpolation on N = 2K+1 phases
+(Theorem 5).  No history and no initial condition enter the loss.
+
+The circuit is simulated exactly on the statevector; for n = 3 qubits this is
+an 8-dimensional array, batched over the N phases.
+"""
+import numpy as np
+from math import pi
+from scipy.optimize import minimize
+
+from .params import (MU_P, DELTA_P, ALPHA, GAMMA, C_E, C_I, SURV_P, TAU,
+                     endemic_equilibrium)
+from .model import b_p
+
+
+class PSVQRS:
+    def __init__(self, n_qubits=3, n_layers=2, n_coll=73, c_e=C_E):
+        self.nq, self.nl, self.nc = n_qubits, n_layers, n_coll
+        self.c_e = c_e
+        self.K = 2 * n_qubits * n_layers           # degree bound, Theorem 5
+        self.N = 2 * self.K + 1                    # phases
+        self.nf = 2 * (2 ** n_qubits - 1)          # features (Z strings + X strings)
+        self.dim = 2 ** n_qubits
+        self._build_basis()
+        self._build_interp()
+
+    # ---------------- circuit ----------------
+    def _build_basis(self):
+        nq, dim = self.nq, self.dim
+        self.bits = ((np.arange(dim)[:, None] >> np.arange(nq)[::-1]) & 1)
+        masks = [[(s >> (nq - 1 - q)) & 1 for q in range(nq)] for s in range(1, 2 ** nq)]
+        self.signs = np.array([[(-1) ** int(np.dot(self.bits[b], mk) % 2)
+                                for b in range(dim)] for mk in masks])
+        self.H1 = np.array([[1, 1], [1, -1]], dtype=complex) / np.sqrt(2)
+        self.cz_pairs = [(q, (q + 1) % nq) for q in range(nq)]
+
+    def _apply_1q(self, psi, U, q):
+        B = psi.shape[0]
+        p = psi.reshape(B, 2 ** q, 2, 2 ** (self.nq - q - 1))
+        return np.einsum('ij,abjk->abik', U, p).reshape(B, self.dim)
+
+    @staticmethod
+    def _ry(t):
+        c, s = np.cos(t / 2), np.sin(t / 2)
+        return np.array([[c, -s], [s, c]], dtype=complex)
+
+    @staticmethod
+    def _rz(t):
+        return np.array([[np.exp(-1j * t / 2), 0], [0, np.exp(1j * t / 2)]], dtype=complex)
+
+    def features(self, theta, xs):
+        """theta: (nl, nq, 2) trainable angles. xs: (B,) phases. -> (B, nf)."""
+        B = len(xs)
+        psi = np.zeros((B, self.dim), dtype=complex)
+        psi[:, 0] = 1.0
+        c, s = np.cos(xs / 2), np.sin(xs / 2)
+        e0, e1 = np.exp(-1j * xs / 2), np.exp(1j * xs / 2)
+        for l in range(self.nl):
+            for q in range(self.nq):
+                p = psi.reshape(B, 2 ** q, 2, 2 ** (self.nq - q - 1))
+                a0, a1 = p[:, :, 0, :], p[:, :, 1, :]
+                n0 = c[:, None, None] * a0 - s[:, None, None] * a1    # R_Y(x)
+                n1 = s[:, None, None] * a0 + c[:, None, None] * a1
+                psi = np.stack([e0[:, None, None] * n0,               # R_Z(x)
+                                e1[:, None, None] * n1], axis=2).reshape(B, self.dim)
+                psi = self._apply_1q(psi, self._ry(theta[l, q, 0]), q)
+                psi = self._apply_1q(psi, self._rz(theta[l, q, 1]), q)
+            for (a, b) in self.cz_pairs:
+                psi = psi * np.where((self.bits[:, a] == 1) & (self.bits[:, b] == 1),
+                                     -1.0, 1.0)[None, :]
+        probZ = np.abs(psi) ** 2
+        psiX = psi.copy()
+        for q in range(self.nq):
+            psiX = self._apply_1q(psiX, self.H1, q)
+        probX = np.abs(psiX) ** 2
+        return np.concatenate([probZ @ self.signs.T, probX @ self.signs.T], axis=1)
+
+    # ---------------- trigonometric interpolation (Theorem 5b) ----------------
+    def _dirichlet(self, y):
+        y = np.asarray(y, float); out = np.empty_like(y)
+        small = np.abs(np.sin(y / 2)) < 1e-12
+        out[small] = 1.0
+        ys = y[~small]
+        out[~small] = np.sin(self.N * ys / 2) / (self.N * np.sin(ys / 2))
+        return out
+
+    def _dirichlet_prime(self, y):
+        y = np.asarray(y, float); out = np.empty_like(y)
+        small = np.abs(np.sin(y / 2)) < 1e-12
+        out[small] = 0.0
+        ys = y[~small]
+        num = (self.N / 2) * np.cos(self.N * ys / 2) * np.sin(ys / 2) \
+              - np.sin(self.N * ys / 2) * 0.5 * np.cos(ys / 2)
+        out[~small] = num / (self.N * np.sin(ys / 2) ** 2)
+        return out
+
+    def _build_interp(self):
+        self.x_nodes = 2 * pi * np.arange(self.N) / self.N
+        self.t_c = np.arange(1, self.nc + 1) / self.nc
+        xc, xcd = 2 * pi * self.t_c, 2 * pi * (self.t_c - TAU)
+        self.E = self._dirichlet(xc[:, None] - self.x_nodes[None, :])
+        self.D = 2 * pi * self._dirichlet_prime(xc[:, None] - self.x_nodes[None, :])
+        self.S = self._dirichlet(xcd[:, None] - self.x_nodes[None, :])
+
+    # ---------------- loss ----------------
+    def set_model(self, beta_p, a_p, phi):
+        self.beta_p, self.a_p, self.phi = beta_p, a_p, phi
+        self.bp_c = b_p(self.t_c, beta_p, a_p, phi)
+
+    def _unpack(self, params):
+        nth = 2 * self.nq * self.nl
+        return (params[:nth].reshape(self.nl, self.nq, 2),
+                params[nth:].reshape(4, self.nf + 1))
+
+    def evaluate(self, params):
+        theta, C = self._unpack(params)
+        A = np.concatenate([np.ones((self.N, 1)), self.features(theta, self.x_nodes)], axis=1)
+        return self.E @ A @ C.T, self.D @ A @ C.T, self.S @ A @ C.T, A, C
+
+    def _G(self, U, Ut):
+        X, Xt = np.exp(U), np.exp(Ut)
+        inc = self.bp_c * Xt[:, 0] * Xt[:, 2] * SURV_P
+        G = np.empty_like(U)
+        G[:, 0] = np.exp(-U[:, 0]) * (MU_P - inc) - MU_P
+        G[:, 1] = inc / X[:, 1] - self.c_e
+        G[:, 2] = DELTA_P * X[:, 1] / X[:, 2] - C_I
+        G[:, 3] = ALPHA * X[:, 1] / X[:, 3] - (MU_P + GAMMA)
+        return G, X, Xt, inc
+
+    def loss(self, params):
+        U, Ud, Ut, _, _ = self.evaluate(params)
+        G, *_ = self._G(U, Ut)
+        return float(np.mean(np.sum((Ud - G) ** 2, axis=1)))
+
+    def loss_and_grad(self, params):
+        """Exact gradient: adjoints E^T, D^T, S^T for C; parameter shift for theta."""
+        theta, C = self._unpack(params)
+        U, Ud, Ut, A, _ = self.evaluate(params)
+        G, X, Xt, inc = self._G(U, Ut)
+        R = Ud - G
+        L = float(np.mean(np.sum(R ** 2, axis=1)))
+        w = 2.0 / self.nc
+        dUd, dG = w * R, -w * R
+        dU = np.zeros_like(U); dUt = np.zeros_like(U)
+        dU[:, 0] += dG[:, 0] * (-np.exp(-U[:, 0]) * (MU_P - inc))
+        dU[:, 1] += dG[:, 1] * (-inc / X[:, 1])
+        dU[:, 1] += dG[:, 2] * (DELTA_P * X[:, 1] / X[:, 2])
+        dU[:, 2] += dG[:, 2] * (-DELTA_P * X[:, 1] / X[:, 2])
+        dU[:, 1] += dG[:, 3] * (ALPHA * X[:, 1] / X[:, 3])
+        dU[:, 3] += dG[:, 3] * (-ALPHA * X[:, 1] / X[:, 3])
+        dinc = dG[:, 0] * (-np.exp(-U[:, 0])) + dG[:, 1] * (1.0 / X[:, 1])
+        dUt[:, 0] += dinc * inc
+        dUt[:, 2] += dinc * inc
+        M = self.E.T @ dU + self.D.T @ dUd + self.S.T @ dUt
+        gC = M.T @ A
+        gZ = (M @ C)[:, 1:]
+        flat = theta.reshape(-1)
+        gth = np.zeros(flat.size)
+        for k in range(flat.size):                      # parameter-shift rule
+            for sgn, coef in ((+1, 0.5), (-1, -0.5)):
+                fp = flat.copy(); fp[k] += sgn * pi / 2
+                gth[k] += coef * np.sum(gZ * self.features(fp.reshape(self.nl, self.nq, 2),
+                                                           self.x_nodes))
+        return L, np.concatenate([gth, gC.reshape(-1)])
+
+    def initial_params(self, rng):
+        """Readout at the season-averaged endemic equilibrium (eq. 7),
+        small random feature weights, circuit angles uniform on [0, 2pi)."""
+        th = rng.uniform(0, 2 * pi, 2 * self.nq * self.nl)
+        C = np.zeros((4, self.nf + 1))
+        C[:, 0] = np.log(endemic_equilibrium(self.beta_p, self.c_e))
+        C[:, 1:] = rng.normal(0, 0.05, (4, self.nf))
+        return np.concatenate([th, C.reshape(-1)])
+
+    def train(self, n_restarts=3, maxiter=3000, seed=0, verbose=True):
+        rng = np.random.default_rng(seed)
+        best = None
+        for trial in range(n_restarts):
+            res = minimize(self.loss_and_grad, self.initial_params(rng), jac=True,
+                           method="L-BFGS-B",
+                           options=dict(maxiter=maxiter, maxfun=20 * maxiter,
+                                        ftol=1e-16, gtol=1e-14))
+            if verbose:
+                print(f"  restart {trial}: loss = {res.fun:.4e} ({res.nit} iters)")
+            if best is None or res.fun < best.fun:
+                best = res
+        return best
+
+    def circuit_counts(self):
+        """Proposition 3."""
+        p = 4 * self.nq * self.nl
+        return dict(spectral_loss=p + 1, spectral_grad=(p + 1) * (1 + p),
+                    pointwise_loss=self.nc * (2 + p),
+                    ratio=self.nc * (2 + p) / (p + 1))

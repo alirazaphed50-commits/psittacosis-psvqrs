@@ -1,0 +1,62 @@
+"""Train PS-VQRS on the reservoir orbit and compare with the reference.
+
+Usage:  python scripts/02_train_solver.py [n_qubits] [n_layers]
+"""
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import numpy as np
+from psittacosis.psvqrs import PSVQRS
+from psittacosis.model import orbit, STEPS_PER_YEAR
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from importlib import import_module
+validate = import_module("01_validate")
+
+
+def main(nq=3, nl=2):
+    bp_, ap_, ph_ = validate.recover_point_parameters()
+    s = PSVQRS(n_qubits=nq, n_layers=nl)
+    s.set_model(bp_, ap_, ph_)
+    print(f"PS-VQRS  n={nq} L={nl}  K={s.K}  N={s.N}  features={s.nf}  "
+          f"parameters={2*nq*nl + 4*(s.nf+1)}")
+
+    # Theorem 5: features are trigonometric polynomials of degree <= K
+    th = np.random.default_rng(1).uniform(0, 2*np.pi, (nl, nq, 2))
+    xf = 2*np.pi*np.arange(256)/256
+    Zf = s.features(th, xf)
+    spec = np.abs(np.fft.rfft(Zf, axis=0))/256
+    print(f"  spectral weight above degree K: {spec[s.K+1:].max():.2e}  (Theorem 5a)")
+    err = np.abs(s._dirichlet(xf[:, None]-s.x_nodes[None, :]) @ s.features(th, s.x_nodes) - Zf).max()
+    print(f"  trigonometric interpolation error: {err:.2e}  (Theorem 5b)")
+
+    print("\ntraining (3 random restarts, L-BFGS-B):")
+    best = s.train()
+    print(f"\n  loss L          = {best.fun:.3e}    paper: 2.1e-04")
+    print(f"  sqrt(L)         = {np.sqrt(best.fun):.3e}    paper: 1.45e-02")
+
+    U, Ud, Ut, A, C = s.evaluate(best.x)
+    o = orbit(bp_, ap_, ph_)
+    tg = np.arange(STEPS_PER_YEAR+1)/STEPS_PER_YEAR
+    uref = np.log(np.array([np.interp(s.t_c, tg, o[i]) for i in range(4)])).T
+    print(f"  max |u_q - u_ref| = {np.abs(U-uref).max():.3e}    paper: 4.8e-04")
+    print(f"  max rel. error    = {np.max(np.abs(np.exp(U-uref)-1))*100:.3f}%      paper: 0.05%")
+
+    G, *_ = s._G(U, Ut)
+    R = Ud - G
+    print(f"  max |residual|    = {np.abs(R).max():.4f} /yr   paper: 0.0207")
+    print(f"  per-component yearly contribution (x1e-6): "
+          f"{np.round(np.sum(R**2, axis=0)/s.nc*1e6, 2)}")
+    print(f"    sum = {np.sum(R**2)/s.nc:.3e} = L   (Appendix B yearly row)")
+
+    c = s.circuit_counts()
+    print(f"\n  circuits per loss: spectral {c['spectral_loss']}, "
+          f"pointwise {c['pointwise_loss']}, ratio {c['ratio']:.1f}   paper: 76")
+    out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "results", "psvqrs_params.npy")
+    np.save(out, best.x)
+    print("  saved results/psvqrs_params.npy")
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    main(int(a[0]) if a else 3, int(a[1]) if len(a) > 1 else 2)

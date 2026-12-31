@@ -1,0 +1,50 @@
+"""Human block as a linear filter of the spillover force (Theorem 3).
+
+Once the reservoir orbit is known, the human compartments follow in closed form
+by the transfer function (eq. 11), evaluated by FFT.  No integration is needed.
+"""
+import numpy as np
+from math import pi, exp, atan
+from .params import A_E, A_I, DELTA_H, KAPPA_N, SURV_H, TAU
+
+
+def b_h(t, beta_h, a_h, phi):
+    """Seasonal spillover rate (eq. 2); exponential form keeps b_h positive."""
+    return beta_h * np.exp(a_h * np.cos(2 * pi * (t - phi)))
+
+
+def notifications(I_p_orbit, beta_h, a_h, phi, n_months=12):
+    """Monthly notifications on the periodic orbit, via eq. 11 + eq. 3.
+
+    I_p_orbit : (M+1,) infectious bird fraction sampled uniformly over one year
+                (first and last entry equal, as returned by model.orbit).
+    Returns (n_months,) expected counts.
+    """
+    Ip = np.asarray(I_p_orbit, float)[:-1]
+    M = Ip.size
+    t = np.arange(M) / M
+    # spillover force with S_h = 1 (Theorem 3d: the error is of order eps_h ~ 4e-5)
+    Ip_del = np.interp((t - TAU) % 1.0, t, Ip, period=1.0)
+    lam = b_h(t, beta_h, a_h, phi) * Ip_del * SURV_H
+    lam_hat = np.fft.rfft(lam) / M
+    k = np.arange(lam_hat.size)
+    E_hat = lam_hat / (A_E + 2j * pi * k)              # eq. 11, T = 1
+    E_h = np.fft.irfft(E_hat * M, n=M)
+    edges = np.linspace(0, M, n_months + 1).astype(int)
+    return np.array([KAPPA_N * DELTA_H * np.mean(E_h[a:b]) * (b - a) / M
+                     for a, b in zip(edges[:-1], edges[1:])])
+
+
+def annual_total(lam_mean):
+    """Corollary 1: annual notifications from the mean spillover force."""
+    return KAPPA_N * DELTA_H * lam_mean / A_E
+
+
+def mean_force_from_annual(annual):
+    """Inverse of Corollary 1; used in Remark 3 to size eps_h."""
+    return annual * A_E / (KAPPA_N * DELTA_H)
+
+
+def phase_lag_days():
+    """Corollary 1: lag of notifications behind the spillover force."""
+    return atan(2 * pi / A_E) / (2 * pi) * 365

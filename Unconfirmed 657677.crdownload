@@ -1,0 +1,96 @@
+"""Avian reservoir block of the delayed two-host model: orbit and Floquet multipliers.
+
+The human block is a linear filter of the spillover force (Theorem 3), so the
+only genuinely nonlinear object is the four-dimensional reservoir.  Stability of
+the seasonal orbit is decided by this block alone (Theorem 4).
+
+Integration is by the method of steps with RK4 and a linearly interpolated
+delayed state, which makes the reference orbit second-order accurate.
+"""
+import numpy as np
+from math import cos, pi
+from .params import (MU_P, DELTA_P, ALPHA, GAMMA, C_E, C_I, SURV_P, TAU)
+
+STEPS_PER_YEAR = 730          # 2/day; chosen so the delay is an exact number of steps
+H = 1.0 / STEPS_PER_YEAR
+DELAY_STEPS = int(round(TAU * STEPS_PER_YEAR))    # 28
+assert abs(DELAY_STEPS - TAU * STEPS_PER_YEAR) < 1e-9
+
+
+def b_p(t, beta_p, a_p, phi):
+    """Seasonal avian transmission rate (eq. 2)."""
+    return beta_p * (1.0 + a_p * np.cos(2 * pi * (t - phi)))
+
+
+def _rhs(t, y, s_del, i_del, beta_p, a_p, phi, c_e):
+    inc = b_p(t, beta_p, a_p, phi) * s_del * i_del * SURV_P
+    return np.array([MU_P - inc - MU_P * y[0],
+                     inc - c_e * y[1],
+                     DELTA_P * y[1] - C_I * y[2],
+                     ALPHA * y[1] - (MU_P + GAMMA) * y[3]])
+
+
+def integrate(hist, beta_p, a_p, phi, n_steps, t0=0.0, c_e=C_E):
+    """Method of steps, RK4.
+
+    hist : (4, DELAY_STEPS+1) state at times t0-DELAY_STEPS*H ... t0
+    returns (4, DELAY_STEPS+1+n_steps) including the history prefix.
+    """
+    m = DELAY_STEPS + 1
+    Y = np.empty((4, m + n_steps))
+    Y[:, :m] = hist
+    for k in range(n_steps):
+        j = m - 1 + k
+        t = t0 + k * H
+        d0 = Y[:, j - DELAY_STEPS]
+        d1 = Y[:, j + 1 - DELAY_STEPS]
+        dh = 0.5 * (d0 + d1)
+        y = Y[:, j]
+        k1 = _rhs(t,         y,             d0[0], d0[2], beta_p, a_p, phi, c_e)
+        k2 = _rhs(t + H / 2, y + H / 2 * k1, dh[0], dh[2], beta_p, a_p, phi, c_e)
+        k3 = _rhs(t + H / 2, y + H / 2 * k2, dh[0], dh[2], beta_p, a_p, phi, c_e)
+        k4 = _rhs(t + H,     y + H * k3,     d1[0], d1[2], beta_p, a_p, phi, c_e)
+        Y[:, j + 1] = y + H / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+    return Y
+
+
+def orbit(beta_p, a_p, phi, years=30, c_e=C_E, x0=(0.25, 0.02, 0.08, 0.08)):
+    """Attracting one-year periodic orbit of the reservoir, sampled on the grid.
+
+    Returns (4, STEPS_PER_YEAR+1): one full year, index 0 at t=0.
+    The orbit is the attractor, so it does not depend on x0; the leading
+    multiplier has modulus about 0.5, so 30 years leaves an error near 1e-9.
+    """
+    m = DELAY_STEPS + 1
+    hist = np.tile(np.asarray(x0, float)[:, None], (1, m))
+    Y = integrate(hist, beta_p, a_p, phi, years * STEPS_PER_YEAR, c_e=c_e)
+    return Y[:, -(STEPS_PER_YEAR + 1):]
+
+
+def floquet(beta_p, a_p, phi, c_e=C_E, eps=1e-7):
+    """Floquet multipliers of the reservoir block.
+
+    The monodromy matrix is obtained by finite differences of the one-year map
+    on the discretised history segment (4 x (DELAY_STEPS+1) = 116 dimensions),
+    as described in Section 4.3.
+
+    Returns (multipliers sorted by decreasing modulus, orbit).
+    """
+    o = orbit(beta_p, a_p, phi, c_e=c_e)
+    m = DELAY_STEPS + 1
+    hist0 = o[:, STEPS_PER_YEAR - DELAY_STEPS:STEPS_PER_YEAR + 1].copy()
+
+    def one_year(h):
+        Y = integrate(h, beta_p, a_p, phi, STEPS_PER_YEAR, t0=0.0, c_e=c_e)
+        return Y[:, -m:].copy()
+
+    base = one_year(hist0).reshape(-1)
+    flat0 = hist0.reshape(-1)
+    dim = flat0.size
+    M = np.empty((dim, dim))
+    for col in range(dim):
+        hp = flat0.copy()
+        hp[col] += eps
+        M[:, col] = (one_year(hp.reshape(4, m)).reshape(-1) - base) / eps
+    ev = np.linalg.eigvals(M)
+    return ev[np.argsort(-np.abs(ev))], o

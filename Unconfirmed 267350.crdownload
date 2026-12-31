@@ -1,0 +1,64 @@
+"""Fixed parameters of the two-host delayed psittacosis model (Table 1).
+
+All rates are per year. The fixed rates are NOT estimated from Swedish data;
+every quantity derived from them is conditional on these values.
+"""
+from math import exp
+
+# --- human block ---
+MU_H  = 1.0 / 83.0      # death = birth
+PI_H  = MU_H
+DELTA_H = 18.26         # exposed -> ill          (incubation 10 days)
+TAU_1   = 18.26         # exposed -> cleared
+OMEGA_H = 26.1          # removal of ill humans   (about two weeks)
+SIGMA   = 1.0           # loss of immunity
+
+# --- avian block ---
+MU_P  = 0.5             # death = recruitment     (mean life span 2 years)
+PI_P  = MU_P
+DELTA_P = 26.1          # exposed -> shedding     (latency 2 weeks)
+ALPHA   = 6.5           # exposed -> cleared
+OMEGA_P = 1.0           # disease mortality
+OMEGA_2 = 5.0           # other loss of shedding birds
+GAMMA   = 0.5           # loss from recovered bird class
+
+TAU = 14.0 / 365.0      # characteristic exposure lag
+T_PERIOD = 1.0          # forcing period (years)
+
+N_H   = 10.55e6         # population of Sweden
+RHO   = 1.0             # reporting fraction (absorbed into beta_h)
+KAPPA_N = N_H * RHO
+
+# --- derived combinations ---
+A_E = DELTA_H + TAU_1 + MU_H          # 36.532
+A_I = MU_H + OMEGA_H                  # 26.112
+C_E = DELTA_P + MU_P + ALPHA          # 33.100   <-- Appendix C of the paper prints 33.112
+C_I = MU_P + OMEGA_P + OMEGA_2        # 6.500
+SURV_P = exp(-MU_P * TAU)             # 0.981005  host survival, NOT bacterial survival
+SURV_H = exp(-MU_H * TAU)
+
+# Set to 33.112 to reproduce the arithmetic printed in Appendix C exactly.
+C_E_APPENDIX_C = 33.112
+
+
+def reproduction_number(beta_p, c_e=C_E):
+    """R_0^p of the CONSTANT-TRANSMISSION counterpart (a_p = 0); Theorem 2.
+
+    This is not the seasonal invasion threshold, and 1/R_0^p is not the
+    annual mean susceptible fraction of the forced model.
+    """
+    return beta_p * DELTA_P * SURV_P / (c_e * C_I)
+
+
+def beta_p_from_R0(r0, c_e=C_E):
+    return r0 * c_e * C_I / (DELTA_P * SURV_P)
+
+
+def endemic_equilibrium(beta_p, c_e=C_E):
+    """Endemic equilibrium (eq. 7) of the constant-transmission counterpart."""
+    r0 = reproduction_number(beta_p, c_e)
+    s = 1.0 / r0
+    e = MU_P * (1.0 - s) / c_e
+    i = DELTA_P / C_I * e
+    r = ALPHA / (MU_P + GAMMA) * e
+    return s, e, i, r

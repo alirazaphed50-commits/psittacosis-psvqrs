@@ -1,0 +1,74 @@
+"""Validate the reconstruction against every number printed in the paper.
+
+Usage:  python scripts/01_validate.py
+"""
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import numpy as np
+from math import pi, exp, cos
+from scipy.optimize import least_squares
+
+from psittacosis.params import (C_E, C_E_APPENDIX_C, C_I, SURV_P, MU_P, GAMMA,
+                                MU_H, reproduction_number, beta_p_from_R0)
+from psittacosis.model import orbit, floquet, STEPS_PER_YEAR, b_p
+from psittacosis.human import phase_lag_days, mean_force_from_annual
+
+# ---- Appendix C checkpoints (t_c = 0.1370 = index 100 of 730) -------------
+IDX = 100
+TARGET = np.array([0.2002, 0.02001, 0.07755, 0.0825])      # S_p, E_p, I_p, R_p
+BP_TARGET = 38.384
+
+def recover_point_parameters(c_e=C_E, x0=(33.44, 0.56, -0.0705)):
+    """The paper reports posterior medians, not the point estimates used for the
+    orbit.  Recover (beta_p, a_p, phi) from the Appendix C state instead."""
+    def resid(p):
+        bp_, ap_, ph_ = p
+        st = orbit(bp_, ap_, ph_, c_e=c_e)[:, IDX]
+        bpc = b_p(IDX / STEPS_PER_YEAR, bp_, ap_, ph_)
+        return np.concatenate([(st - TARGET) / TARGET, [(bpc - BP_TARGET) / BP_TARGET]])
+    sol = least_squares(resid, x0, bounds=([1, 0, -0.5], [200, 0.999, 0.5]),
+                        xtol=1e-12, ftol=1e-12)
+    return sol.x
+
+
+def main():
+    print("=" * 68)
+    print("Table 1 consistency")
+    print("=" * 68)
+    print(f"  c_E from Table 1            = {C_E:.3f}")
+    print(f"  c_E printed in Appendix C   = {C_E_APPENDIX_C:.3f}"
+          f"   <-- differs by {C_E_APPENDIX_C - C_E:.3f}")
+    print(f"  c_I                         = {C_I:.3f}")
+    print(f"  e^(-mu_p tau)               = {SURV_P:.6f}  (host survival)")
+    print(f"  phase lag of notifications  = {phase_lag_days():.2f} days   paper: 9.9")
+    print(f"  mean spillover force        = {mean_force_from_annual(50.32):.2e} /yr"
+          f"   paper (Remark 3): 9.5e-06")
+    print(f"  e^(-mu_h T)                 = {exp(-MU_H):.4f}   paper: 0.988")
+    print(f"  e^(-(mu_p+gamma) T)         = {exp(-(MU_P+GAMMA)):.4f}   paper: 0.368")
+
+    print()
+    print("=" * 68)
+    print("Reservoir orbit and Floquet multipliers")
+    print("=" * 68)
+    bp_, ap_, ph_ = recover_point_parameters()
+    print(f"  recovered point estimates: beta_p={bp_:.4f}  a_p={ap_:.4f}  phi={ph_:+.5f}")
+    print(f"    (peak of transmission on day {(ph_ % 1.0)*365:.0f} of the year)")
+    print(f"    R_0^p = {reproduction_number(bp_):.3f}"
+          f"   <-- paper quotes the posterior MEDIAN 3.98")
+    ev, o = floquet(bp_, ap_, ph_)
+    st = o[:, IDX]
+    print(f"  orbit at t_c = 0.1370: {np.array2string(st, precision=5)}")
+    print(f"  Appendix C           : {TARGET}")
+    print(f"  max relative error   : {np.max(np.abs(st/TARGET - 1)):.2e}")
+    print(f"  S_p over the year    : [{o[0].min():.4f}, {o[0].max():.4f}]  paper: 0.19-0.30")
+    print("  leading multipliers:")
+    for e in ev[:3]:
+        extra = f"  period {2*pi/abs(np.angle(e)):.2f} yr" if abs(e.imag) > 1e-8 else ""
+        print(f"    {e.real:+.4f} {e.imag:+.4f}i   |.| = {abs(e):.4f}{extra}")
+    print("  paper: -0.403 +/- 0.297i, modulus 0.50, period 2.5 yr; real 0.368")
+    return bp_, ap_, ph_
+
+
+if __name__ == "__main__":
+    main()
