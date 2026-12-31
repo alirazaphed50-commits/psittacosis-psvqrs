@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite both the software and the accompanying paper."
+title: "Code and data for a periodic spectral variational quantum solver applied to psittacosis in Sweden"
+version: 1.0.0
+license: MIT
+type: software
+authors:
+  - family-names: Raza
+    given-names: Ali
+    affiliation: "IT4Innovations, VSB - Technical University of Ostrava"
+    orcid: "https://orcid.org/0000-0002-6443-9966"
+    email: ali.raza@vsb.cz
+  - family-names: Shafique
+    given-names: Umar
+    affiliation: "IT4Innovations and FEECS, VSB - Technical University of Ostrava"
+  - family-names: Baleanu
+    given-names: Dumitru
+    affiliation: "Lebanese American University, Beirut"
+  - family-names: Babasola
+    given-names: Oluwatosin
+    affiliation: "University of Georgia, Athens, GA"
+  - family-names: Oshinubi
+    given-names: Kayode
+    affiliation: "Northern Arizona University, Flagstaff, AZ"
+  - family-names: Almutairi
+    given-names: Shahah
+    affiliation: "Princess Nourah bint Abdulrahman University, Riyadh"

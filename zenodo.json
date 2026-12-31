@@ -1,0 +1,29 @@
+{
+  "title": "Code and data for: A Periodic Spectral Variational Quantum Solver for the Seasonal Orbit of a Delayed Bird-to-Human Spillover Model Applied to Psittacosis in Sweden, 2017-2026",
+  "upload_type": "software",
+  "description": "<p>Code and data accompanying the manuscript <em>A Periodic Spectral Variational Quantum Solver for the Seasonal Orbit of a Delayed Bird-to-Human Spillover Model Applied to Psittacosis in Sweden, 2017-2026</em>.</p><p>The deposit contains the two-host delayed spillover model, the method-of-steps integrator, the computation of the seasonal periodic orbit and its Floquet multipliers, the periodic spectral variational quantum residual solver (PS-VQRS) and its training, the classical spectral-collocation benchmark, the negative binomial likelihood and the calibration to Swedish monthly psittacosis notifications, and the scripts that regenerate the figures and tables of the paper.</p><p>The notification counts are official statistics of the Public Health Agency of Sweden (Folkhalsomyndigheten), redistributed here as the dated extracts that entered the likelihood.</p>",
+  "access_right": "open",
+  "license": "mit",
+  "keywords": [
+    "psittacosis",
+    "Chlamydia psittaci",
+    "delay differential equations",
+    "periodic orbit",
+    "Floquet multipliers",
+    "variational quantum algorithms",
+    "data re-uploading",
+    "trigonometric interpolation",
+    "spectral collocation",
+    "zoonotic spillover"
+  ],
+  "creators": [
+    {"name": "Raza, Ali", "affiliation": "IT4Innovations, VSB - Technical University of Ostrava, Czech Republic", "orcid": "0000-0002-6443-9966"},
+    {"name": "Shafique, Umar", "affiliation": "IT4Innovations and Faculty of Electrical Engineering and Computer Science, VSB - Technical University of Ostrava, Czech Republic"},
+    {"name": "Baleanu, Dumitru", "affiliation": "Department of Computer Science and Mathematics, Lebanese American University, Beirut, Lebanon"},
+    {"name": "Babasola, Oluwatosin", "affiliation": "College of Veterinary Medicine, Department of Infectious Diseases, University of Georgia, Athens, GA, USA"},
+    {"name": "Oshinubi, Kayode", "affiliation": "School of Informatics, Computing, and Cyber Systems, Northern Arizona University, Flagstaff, AZ, USA"},
+    {"name": "Almutairi, Shahah", "affiliation": "Department of Mathematics, College of Science, Princess Nourah bint Abdulrahman University, Riyadh, Saudi Arabia"}
+  ],
+  "language": "eng",
+  "version": "1.0.0"
+}

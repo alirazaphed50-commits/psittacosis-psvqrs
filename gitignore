@@ -1,0 +1,16 @@
+# generated outputs -- results/README.md is tracked, its products are not
+results/*
+!results/README.md
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# editors and os
+.DS_Store
+*.swp
+.idea/
+.vscode/
